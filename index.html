@@ -3545,7 +3545,8 @@
 
       try {
         const model = VALID_GEMINI_MODELS.includes(state.geminiModel) ? state.geminiModel : 'gemini-flash-latest';
-        const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(state.geminiApiKey)}`;
+        const apiKey = state.geminiApiKey.trim();
+        const isAuthKey = apiKey.startsWith('AQ.');
         const contents = aiHistory.slice(-12).map(m => ({
           role: m.role === 'user' ? 'user' : 'model',
           parts: [{ text: m.text }]
@@ -3558,17 +3559,38 @@
           generationConfig: { temperature: 0.7 }
         };
 
-        const r = await fetchWithTimeout(url, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload)
-        }, 45000);
+        const vertexModel = model === 'gemini-flash-latest' ? 'gemini-2.5-flash' : model;
+        const endpoints = isAuthKey
+          ? [
+              {
+                url: `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
+                headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey }
+              },
+              {
+                url: `https://aiplatform.googleapis.com/v1/publishers/google/models/${encodeURIComponent(vertexModel)}:generateContent?key=${encodeURIComponent(apiKey)}`,
+                headers: { 'Content-Type': 'application/json' }
+              }
+            ]
+          : [
+              {
+                url: `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
+                headers: { 'Content-Type': 'application/json' }
+              }
+            ];
 
-        const j = await r.json();
+        let r, j;
+        for (const ep of endpoints) {
+          r = await fetchWithTimeout(ep.url, {
+            method: 'POST',
+            headers: ep.headers,
+            body: JSON.stringify(payload)
+          }, 45000);
+          j = await r.json().catch(() => ({}));
+          if (r.ok) break;
+        }
         if (!r.ok) {
           throw Error(j?.error?.message || `Gemini API hatası (${r.status})`);
         }
-
         const candidate = j?.candidates?.[0];
         const replyText = (candidate?.content?.parts || []).map(p => p.text || '').join('').trim()
           || 'Yanıt üretilemedi. Lütfen sorunu biraz farklı ifade ederek tekrar dene.';
